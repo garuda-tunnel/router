@@ -111,9 +111,9 @@ python -m venv /tmp/ipt-venv
 Coverage is enforced, not just measured: `pyproject.toml` scopes coverage to
 first-party code (tests and the vendored `nftables/` binding are omitted, with
 the justification written there) and gates the total at 90%. CI runs the same
-command from this directory on every pull request and push to `main`
-(`.github/workflows/test-ipt-server.yml`) and additionally enforces line and
-branch coverage >= 90% separately.
+command from this directory on every merge request and push to `main`
+(`pytest` job in the repository `.gitlab-ci.yml`) and additionally enforces line
+and branch coverage >= 90% separately.
 
 Test-writing conventions (docstrings, behavior-over-shape, deterministic
 synchronization, sanitized example.net/RFC 5737 test data) are documented in

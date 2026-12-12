@@ -1,4 +1,4 @@
-FROM powerdns/pdns-recursor-53
+FROM docker.io/powerdns/pdns-recursor-53
 USER root
 RUN apt update && apt install -y iproute2 nftables sudo sed lua-http lua-cjson lua-posix jq curl iputils-ping bind9-dnsutils
 COPY docker-entrypoint.sh /

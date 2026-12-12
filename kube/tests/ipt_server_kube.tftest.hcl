@@ -2,6 +2,7 @@ mock_provider "helm" {}
 mock_provider "kubernetes" {}
 
 variables {
+  oci_prefix       = "ghcr.io/garuda-tunnel"
   namespace        = "garuda"
   name             = "ipt-server"
   ipt_server_image = "ghcr.io/alexmkx/garuda-ipt-server:latest"
@@ -170,39 +171,25 @@ run "reject_invalid_ospf_router_id" {
   expect_failures = [var.ospf]
 }
 
-run "empty_image_vars_omit_keys" {
+run "empty_image_vars_select_registry_images" {
+  # With both overrides empty the module names each image itself from
+  # oci_prefix and chart_version (the same references the chart defaults to
+  # for the public namespace), so a non-public prefix can never fall back to ghcr.
   command = plan
 
   variables {
-    namespace        = "garuda"
-    name             = "ipt-server"
     ipt_server_image = ""
     powerdns_image   = ""
-    frr_image        = ""
-    routes = [
-      {
-        route = [{ gw = "192.0.2.130" }, { dev = "border" }]
-        rules = [".*", "0.0.0.0/0"]
-      }
-    ]
-    pbr_interfaces = ["backbone"]
-    ospf = {
-      router_id  = "198.51.100.99"
-      interfaces = ["backbone"]
-    }
-    mtu_policy = {
-      site_mtu = 1330
-    }
   }
 
   assert {
-    condition     = !strcontains(helm_release.ipt_server.values[0], "garuda-ipt-server@sha256:")
-    error_message = "empty ipt_server_image must omit iptServer key so chart digest wins"
+    condition     = yamldecode(helm_release.ipt_server.values[0]).images.iptServer == "ghcr.io/garuda-tunnel/garuda-ipt-server:${var.chart_version}"
+    error_message = "with empty ipt_server_image, images.iptServer must be <oci_prefix>/garuda-ipt-server:<chart_version>"
   }
 
   assert {
-    condition     = !strcontains(helm_release.ipt_server.values[0], "garuda-powerdns@sha256:")
-    error_message = "empty powerdns_image must omit powerdns key so chart digest wins"
+    condition     = yamldecode(helm_release.ipt_server.values[0]).images.powerdns == "ghcr.io/garuda-tunnel/garuda-powerdns:${var.chart_version}"
+    error_message = "with empty powerdns_image, images.powerdns must be <oci_prefix>/garuda-powerdns:<chart_version>"
   }
 
   assert {
@@ -215,25 +202,9 @@ run "nonempty_image_vars_override" {
   command = plan
 
   variables {
-    namespace        = "garuda"
-    name             = "ipt-server"
     ipt_server_image = "ghcr.io/garuda-tunnel/garuda-ipt-server@sha256:1111111111111111111111111111111111111111111111111111111111111111"
     powerdns_image   = "ghcr.io/garuda-tunnel/garuda-powerdns@sha256:2222222222222222222222222222222222222222222222222222222222222222"
     frr_image        = ""
-    routes = [
-      {
-        route = [{ gw = "192.0.2.130" }, { dev = "border" }]
-        rules = [".*", "0.0.0.0/0"]
-      }
-    ]
-    pbr_interfaces = ["backbone"]
-    ospf = {
-      router_id  = "198.51.100.99"
-      interfaces = ["backbone"]
-    }
-    mtu_policy = {
-      site_mtu = 1330
-    }
   }
 
   assert {
@@ -250,6 +221,110 @@ run "nonempty_image_vars_override" {
     condition     = !strcontains(helm_release.ipt_server.values[0], "\"frr\":")
     error_message = "empty frr_image must omit frr key"
   }
+}
+
+# The selected namespace drives the chart lookup and BOTH images, so an internal
+# deployment cannot pull the chart from one registry and an image from another.
+run "selected_registry" {
+  command = plan
+
+  variables {
+    oci_prefix       = "registry.example.net/garuda/registry"
+    ipt_server_image = ""
+    powerdns_image   = ""
+  }
+
+  assert {
+    condition     = helm_release.ipt_server.repository == "oci://registry.example.net/garuda/registry/charts"
+    error_message = "Chart lookup must use the selected namespace."
+  }
+  assert {
+    condition     = yamldecode(helm_release.ipt_server.values[0]).images.iptServer == "registry.example.net/garuda/registry/garuda-ipt-server:${var.chart_version}"
+    error_message = "An empty ipt_server_image must not fall back to the public image."
+  }
+  assert {
+    condition     = yamldecode(helm_release.ipt_server.values[0]).images.powerdns == "registry.example.net/garuda/registry/garuda-powerdns:${var.chart_version}"
+    error_message = "An empty powerdns_image must not fall back to the public image."
+  }
+  assert {
+    condition     = !strcontains(helm_release.ipt_server.values[0], "ghcr.io")
+    error_message = "No public registry reference may remain in the rendered values."
+  }
+}
+
+# Each explicit override wins on its own; the other image still follows oci_prefix.
+run "explicit_image_overrides_selected_registry" {
+  command = plan
+
+  variables {
+    oci_prefix       = "registry.example.net/garuda/registry"
+    ipt_server_image = "registry.example.net/other/garuda-ipt-server@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    powerdns_image   = ""
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.ipt_server.values[0]).images.iptServer == "registry.example.net/other/garuda-ipt-server@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    error_message = "A non-empty ipt_server_image must win over the image derived from oci_prefix."
+  }
+  assert {
+    condition     = yamldecode(helm_release.ipt_server.values[0]).images.powerdns == "registry.example.net/garuda/registry/garuda-powerdns:${var.chart_version}"
+    error_message = "An empty powerdns_image must still follow oci_prefix next to an overridden ipt_server_image."
+  }
+  assert {
+    condition     = helm_release.ipt_server.repository == "oci://registry.example.net/garuda/registry/charts"
+    error_message = "The chart lookup must still follow oci_prefix when an image is overridden."
+  }
+}
+
+run "explicit_powerdns_image_overrides_selected_registry" {
+  command = plan
+
+  variables {
+    oci_prefix       = "registry.example.net/garuda/registry"
+    ipt_server_image = ""
+    powerdns_image   = "registry.example.net/other/garuda-powerdns@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.ipt_server.values[0]).images.powerdns == "registry.example.net/other/garuda-powerdns@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    error_message = "A non-empty powerdns_image must win over the image derived from oci_prefix."
+  }
+  assert {
+    condition     = yamldecode(helm_release.ipt_server.values[0]).images.iptServer == "registry.example.net/garuda/registry/garuda-ipt-server:${var.chart_version}"
+    error_message = "An empty ipt_server_image must still follow oci_prefix next to an overridden powerdns_image."
+  }
+}
+
+# oci_prefix is a bare registry namespace: a scheme or a trailing slash would
+# yield oci://oci://... or a double slash in the chart and image references.
+run "oci_prefix_empty_rejected" {
+  command = plan
+
+  variables {
+    oci_prefix = ""
+  }
+
+  expect_failures = [var.oci_prefix]
+}
+
+run "oci_prefix_with_scheme_rejected" {
+  command = plan
+
+  variables {
+    oci_prefix = "oci://ghcr.io/garuda-tunnel"
+  }
+
+  expect_failures = [var.oci_prefix]
+}
+
+run "oci_prefix_trailing_slash_rejected" {
+  command = plan
+
+  variables {
+    oci_prefix = "ghcr.io/garuda-tunnel/"
+  }
+
+  expect_failures = [var.oci_prefix]
 }
 
 run "mtu_policy_site_mtu_derives_values" {
@@ -344,37 +419,19 @@ run "mixed_image_vars_partial_override" {
   command = plan
 
   variables {
-    namespace        = "garuda"
-    name             = "ipt-server"
     ipt_server_image = "ghcr.io/garuda-tunnel/garuda-ipt-server@sha256:3333333333333333333333333333333333333333333333333333333333333333"
     powerdns_image   = ""
-    frr_image        = ""
-    routes = [
-      {
-        route = [{ gw = "192.0.2.130" }, { dev = "border" }]
-        rules = [".*", "0.0.0.0/0"]
-      }
-    ]
-    pbr_interfaces = ["backbone"]
-    ospf = {
-      router_id  = "198.51.100.99"
-      interfaces = ["backbone"]
-    }
-    mtu_policy = {
-      site_mtu = 1330
-    }
   }
 
-  # Only iptServer is overridden; powerdns + frr are omitted so their chart-pinned
-  # defaults win. Proves partial-map merge() (the real CI single-key commit state).
+  # Only iptServer is overridden; powerdns follows oci_prefix and frr is omitted.
   assert {
     condition     = strcontains(helm_release.ipt_server.values[0], "garuda-ipt-server@sha256:3333333333333333333333333333333333333333333333333333333333333333")
     error_message = "non-empty ipt_server_image must appear under images.iptServer"
   }
 
   assert {
-    condition     = !strcontains(helm_release.ipt_server.values[0], "garuda-powerdns@sha256:")
-    error_message = "with empty powerdns_image, the powerdns digest override must be omitted"
+    condition     = yamldecode(helm_release.ipt_server.values[0]).images.powerdns == "ghcr.io/garuda-tunnel/garuda-powerdns:${var.chart_version}"
+    error_message = "with empty powerdns_image, images.powerdns must be <oci_prefix>/garuda-powerdns:<chart_version>"
   }
 
   assert {

@@ -1,5 +1,5 @@
 #FROM powerdns/pdns-recursor-50:5.0.1
-FROM powerdns/pdns-recursor-53
+FROM docker.io/powerdns/pdns-recursor-53
 EXPOSE 1053/tcp 1053/udp
 USER root
 RUN apt update && apt install -y iproute2 nftables sudo sed lua-http lua-cjson lua-posix jq curl

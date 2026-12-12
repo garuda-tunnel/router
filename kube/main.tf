@@ -5,11 +5,13 @@ locals {
   # Task 5 wires it to IPT_MSS_CLAMP_ENABLED to gate the ipt_server_mss nft table install.
   mss_clamp_enabled = var.mtu_policy.mss_clamp_enabled
 
-  images_override = merge(
-    var.ipt_server_image == "" ? {} : { iptServer = var.ipt_server_image },
-    var.powerdns_image == "" ? {} : { powerdns = var.powerdns_image },
+  # Each key is decided on its own, so ipt_server_image / powerdns_image win
+  # individually and the other image still follows the selected registry.
+  images_override = {
+    iptServer = var.ipt_server_image != "" ? var.ipt_server_image : "${var.oci_prefix}/garuda-ipt-server:${var.chart_version}"
     # frr key dropped: frr-sidecar is now MAP-injected (Decision #5 — var.frr_image kept inert below).
-  )
+    powerdns = var.powerdns_image != "" ? var.powerdns_image : "${var.oci_prefix}/garuda-powerdns:${var.chart_version}"
+  }
 
   # Pass powerdns.extraConfig only when set: an older chart without the
   # powerdns key in values.schema.json rejects any powerdns value, so the
@@ -34,9 +36,9 @@ resource "helm_release" "ipt_server" {
   namespace        = var.namespace
   create_namespace = false
 
-  # Consume the published chart from OCI by an exact pinned version.
-  # Source stays in kube/charts/ipt-server for release-please / CI / local dev.
-  repository = "oci://ghcr.io/garuda-tunnel/charts"
+  # Consume the published chart from the selected registry by an exact pinned
+  # version. Source stays in kube/charts/ipt-server for release / CI / local dev.
+  repository = "oci://${var.oci_prefix}/charts"
   chart      = "ipt-server"
   version    = var.chart_version
 

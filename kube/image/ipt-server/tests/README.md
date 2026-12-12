@@ -17,9 +17,9 @@ python -m venv /tmp/ipt-venv
 /tmp/ipt-venv/bin/python -m pytest --cov --cov-branch --cov-fail-under=90
 ```
 
-CI runs the coverage command from the same directory on every pull request
-and push to `main` (`.github/workflows/test-ipt-server.yml`), with line and
-branch coverage each gated at 90% separately. Duplicate-test detection and the
+CI runs the coverage command from the same directory on every merge request
+and push to `main` (`pytest` job in the repository `.gitlab-ci.yml`), with line
+and branch coverage each gated at 90% separately. Duplicate-test detection and the
 bounded mutation check are documented in `../readme.md` ("Tests").
 
 ## Hermetic by construction

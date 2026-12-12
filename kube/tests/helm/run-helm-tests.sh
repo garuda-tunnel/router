@@ -27,7 +27,8 @@ for scenario in default with-ospf with-extra-config; do
     continue
   fi
 
-  if ! diff -u "${golden}" <(printf '%s\n' "${out}"); then
+  # Document separators and whitespace-only lines differ between Helm 3 and 4; compare content only.
+  if ! diff -u <(grep -v -E '^[[:space:]]*(---)?[[:space:]]*$' "${golden}") <(printf '%s\n' "${out}" | grep -v -E '^[[:space:]]*(---)?[[:space:]]*$'); then
     echo "golden mismatch for ${scenario}" >&2
     exit 1
   fi

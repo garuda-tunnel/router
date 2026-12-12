@@ -1,4 +1,4 @@
-FROM python:3.14-slim AS ipdb-builder
+FROM docker.io/library/python:3.14-slim AS ipdb-builder
 
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -c /tmp/requirements.txt duckdb
@@ -8,7 +8,7 @@ RUN mkdir -p /opt/fallback
 COPY ipdb/build_fallback.py /tmp/build_fallback.py
 RUN python /tmp/build_fallback.py --output /opt/fallback/ipt.db
 
-FROM python:3.14-slim
+FROM docker.io/library/python:3.14-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     nftables \
