@@ -1,9 +1,9 @@
 """Nexthop group monitor: OSPF-aware single-active-member selection.
 
 Queries the FRR sidecar's vty HTTP bridge (127.0.0.1:7890) for OSPF state
-(LSDB, RIB, and neighbor adjacency state) and polls interface presence for
-dev= members. On liveness change, switches the nhg group's single active
-member via ip nexthop replace.
+(LSDB, RIB, neighbor adjacency and local interface state) and polls interface
+presence for dev= members. On liveness change, switches the nhg group's single
+active member via ip nexthop replace.
 """
 
 import asyncio
@@ -29,7 +29,7 @@ _GW_FAILURE_THRESHOLD = 3  # consecutive failures before treating gw as dead
 _VTY_BRIDGE_URL = "http://127.0.0.1:7890/vtysh"
 _VTY_BRIDGE_TIMEOUT = 5
 # Hard wall-clock deadline for one _tick (a full probe sweep across all
-# members, each doing up to 4 vty-bridge HTTP calls at _VTY_BRIDGE_TIMEOUT).
+# members, each doing up to 5 vty-bridge HTTP calls at _VTY_BRIDGE_TIMEOUT).
 # Bounds a hung to_thread(_tick) so it can never wedge the loop (see
 # tasks/periodic.py). Generous headroom over the worst-case probe latency.
 _TICK_TIMEOUT_SECONDS = 60
@@ -264,7 +264,7 @@ def _router_neighbor_is_full(
 
     This is only meaningful for a router that is ONE OSPF hop away (a direct
     neighbor on the backbone) — e.g. border or a hub-side wg pod — and is the
-    gate for DIRECT gateway liveness, which keeps requiring Full. It is NOT a
+    Full-only predicate used by ``_direct_router_neighbor_healthy``. It is NOT a
     valid liveness signal for a hub↔edge P2P WireGuard tunnel: the gw there is
     owned by the FAR/edge router-id, which is TWO OSPF hops from the hub
     ipt-server and is never a direct neighbor, so this returns always-False for
@@ -272,6 +272,38 @@ def _router_neighbor_is_full(
     ``_edge_p2p_adjacency_healthy`` instead.
     """
     return _router_neighbor_state_is(router_id, neighbor_data, "Full")
+
+
+def _direct_router_neighbor_healthy(router_id: str, neighbor_data: dict) -> bool:
+    """Accept Full or stable 2-Way between two DROthers on the same interface.
+
+    Only a 2-Way/DROther candidate needs the local role query. Missing role
+    data fails closed; a local DR/Backup must reach Full with its neighbor.
+    FRR's neighbor ifaceName includes a ``:local-address`` suffix, while
+    ``show ip ospf interface json`` keys interfaces by their bare names.
+    """
+    if _router_neighbor_is_full(router_id, neighbor_data):
+        return True
+    if not _router_neighbor_state_is(router_id, neighbor_data, "2-Way/DROther"):
+        return False
+    interface_data = _vtysh("show ip ospf interface json")
+    if not isinstance(interface_data, dict):
+        return False
+    interfaces = interface_data.get("interfaces")
+    if not isinstance(interfaces, dict):
+        return False
+    for entry in neighbor_data["neighbors"][router_id]:
+        if not isinstance(entry, dict):
+            continue
+        if (entry.get("nbrState") or entry.get("state")) != "2-Way/DROther":
+            continue
+        iface = entry.get("ifaceName")
+        if not isinstance(iface, str):
+            continue
+        local = interfaces.get(iface.partition(":")[0])
+        if isinstance(local, dict) and local.get("state") == "DROther":
+            return True
+    return False
 
 
 def _find_edge_owning_p2p_address(
@@ -537,7 +569,8 @@ def _probe_gw_alive(gw: str) -> tuple[bool, Optional[str], Optional[str]]:
       1. Some router R in OSPF Router-LSDB declares gw as an interface address
          or in a stub network (R is OSPF-known and owns gw).
       2. The topology-correct liveness gate holds (issue #37):
-         * If owning router R is a Full DIRECT OSPF neighbor of this ipt-server
+         * If owning router R is a healthy DIRECT OSPF neighbor of this ipt-server
+           (Full, or 2-Way/DROther with local interface state DROther)
            and gw is a direct-neighbor class (on-backbone address, or a direct
            router-id /32 stub such as border gw=10.130.30.50 owned by
            10.130.30.50), the gw is alive at the adjacency layer. Do this check
@@ -573,8 +606,8 @@ def _probe_gw_alive(gw: str) -> tuple[bool, Optional[str], Optional[str]]:
 
     # Topology-correct liveness gate (issue #37): classify by the gw owner.
     # Direct-neighbor classes (backbone, or direct stub-router/border where the
-    # gw equals the owning router-id) are alive iff the owner is a Full direct
-    # neighbor. Other non-direct owners are treated as 2-hop P2P edges and must
+    # gw equals the owning router-id) require Full or verified DROther↔DROther
+    # 2-Way. Other non-direct owners are treated as 2-hop P2P edges and must
     # pass the reciprocal P2P-adjacency check. The gw==router_id guard is what
     # lets border gw=10.130.30.50 through without letting a dead edge's lingering
     # 10.9.x/24 stub be mistaken for a direct owner via the hub-side pod.
@@ -582,9 +615,9 @@ def _probe_gw_alive(gw: str) -> tuple[bool, Optional[str], Optional[str]]:
     if neighbor_data is None:
         logger.debug("probe gw=%s: no OSPF neighbor state from vty bridge", gw)
         return False, None, None
-    direct_owner_alive = _router_neighbor_is_full(router_id, neighbor_data) and (
+    direct_owner_alive = (
         _is_on_backbone(gw) or gw == router_id
-    )
+    ) and _direct_router_neighbor_healthy(router_id, neighbor_data)
     if not direct_owner_alive:
         edge_healthy = _edge_p2p_adjacency_healthy(gw, router_lsdb, neighbor_data)
         if edge_healthy is not True:

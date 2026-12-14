@@ -6,6 +6,8 @@ Code: pinning/liveness.py::probe_egress
 """
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from pinning import liveness
 
 
@@ -67,12 +69,13 @@ def test_probe_gw_alive_shares_module_with_running_monitor():
     assert sys.modules[liveness._probe_gw_alive.__module__] is nexthop_monitor
 
 
-def test_probe_egress_gw_on_backbone_alive_after_monitor_refresh():
+@pytest.mark.parametrize("neighbor_state", ["Full/DR", "2-Way/DROther"])
+def test_probe_egress_gw_on_backbone_alive_after_monitor_refresh(neighbor_state):
     """A gw on a backbone subnet refreshed by the monitor is alive (#83).
 
     Reproduces the live 1.4.2 border-pin blackhole: the owning router is a
-    Full direct OSPF neighbor and the gw sits on the backbone subnet the
-    monitor just refreshed, so liveness must NOT fail closed.
+    Full or stable DROther direct OSPF neighbor and the gw sits on the backbone
+    subnet the monitor just refreshed, so liveness must NOT fail closed.
     """
     import ipaddress
 
@@ -92,7 +95,11 @@ def test_probe_egress_gw_on_backbone_alive_after_monitor_refresh():
             }
         }
     }
-    neighbors = {"neighbors": {owner: [{"nbrState": "Full"}]}}
+    neighbors = {
+        "neighbors": {
+            owner: [{"nbrState": neighbor_state, "ifaceName": "backbone:172.30.0.10"}]
+        }
+    }
     rib = {
         "172.30.0.0/24": {
             "nexthops": [{"ip": "172.30.0.5", "directlyAttachedTo": "wg-0"}]
@@ -116,6 +123,9 @@ def test_probe_egress_gw_on_backbone_alive_after_monitor_refresh():
             return {
                 "show ip ospf database router json": lsdb,
                 "show ip ospf neighbor json": neighbors,
+                "show ip ospf interface json": {
+                    "interfaces": {"backbone": {"state": "DROther"}}
+                },
                 "show ip ospf route json": rib,
             }.get(command)
 

@@ -1883,11 +1883,112 @@ class TestEdgeReciprocalP2pAdjacency:
 # neighbor dump shows that pod as "2-Way/DROther". The edge gate must accept
 # that state, but ONLY together with both reciprocal P2P router-LSAs, which
 # prove bidirectional reachability; Init/ExStart or a missing reciprocal LSA
-# stays dead. `_router_neighbor_is_full` itself stays Full-only: direct
-# gateway liveness (backbone/border owners) keeps requiring Full.
+# stays dead. `_router_neighbor_is_full` itself stays Full-only; direct
+# gateways additionally accept verified local/neighbor DROther pairs.
 # ---------------------------------------------------------------------------
 
 import copy
+
+
+class TestDirectGatewayNeighborLiveness:
+    """Direct gateways need Full or a verified stable DROther pair, plus a RIB route.
+
+    Regression: broadcast DR elections must not prune healthy direct gateways.
+    Code: tasks/nexthop_monitor.py::_probe_gw_alive
+    """
+
+    @pytest.mark.parametrize("gw", ["10.130.30.50", "172.30.0.15"])
+    @pytest.mark.parametrize(
+        ("neighbor_state", "local_state", "expected_alive"),
+        [
+            ("Full/DR", "DROther", True),
+            ("Full/Backup", "DROther", True),
+            ("2-Way/DROther", "DROther", True),
+            ("2-Way/DROther", "DR", False),
+            ("2-Way/DROther", "Backup", False),
+            ("2-Way/DR", "DROther", False),
+            ("2-Way/Backup", "DROther", False),
+            ("ExStart/DROther", "DROther", False),
+            ("Exchange/DROther", "DROther", False),
+            ("Loading/DROther", "DROther", False),
+            ("Init/DROther", "DROther", False),
+            (None, "DROther", False),
+            ("2-Way/DROther", None, False),
+        ],
+    )
+    def test_direct_gateway_neighbor_state(
+        self, gw, neighbor_state, local_state, expected_alive
+    ):
+        """Only Full or two DROthers may keep the direct gateway installed."""
+        neighbors = {"neighbors": {}}
+        if neighbor_state:
+            neighbors["neighbors"]["10.130.30.50"] = [
+                {
+                    "nbrState": neighbor_state,
+                    "ifaceName": "backbone",
+                    "ifaceAddress": "172.30.0.15",
+                }
+            ]
+        interfaces = {
+            "interfaces": {
+                "backbone": {"state": local_state, "networkType": "BROADCAST"},
+                "other": {"state": "DROther", "networkType": "BROADCAST"},
+            }
+        }
+        views = {
+            "show ip ospf database router json": HS_ROUTER_LSDB_ALIVE,
+            "show ip ospf neighbor json": neighbors,
+            "show ip ospf interface json": interfaces,
+            "show ip ospf route json": HS_RIB_ALIVE,
+        }
+        with patch("ipt_server.tasks.nexthop_monitor._vtysh", side_effect=views.get):
+            result = _probe_gw_alive(gw)
+        expected = (
+            (True, "172.30.0.15", "backbone")
+            if expected_alive
+            else (False, None, None)
+        )
+        assert result == expected
+
+    @pytest.mark.parametrize(
+        "interfaces",
+        [None, {}, {"interfaces": []}, {"interfaces": {"backbone": None}}],
+    )
+    def test_two_way_without_local_interface_data_is_dead(self, interfaces):
+        """Missing/malformed role data cannot turn a forming adjacency alive."""
+        views = {
+            "show ip ospf database router json": HS_ROUTER_LSDB_ALIVE,
+            "show ip ospf neighbor json": {
+                "neighbors": {
+                    "10.130.30.50": [
+                        {"nbrState": "2-Way/DROther", "ifaceName": "backbone"}
+                    ]
+                }
+            },
+            "show ip ospf interface json": interfaces,
+            "show ip ospf route json": HS_RIB_ALIVE,
+        }
+        with patch("ipt_server.tasks.nexthop_monitor._vtysh", side_effect=views.get):
+            assert _probe_gw_alive("10.130.30.50") == (False, None, None)
+
+    def test_two_way_without_rib_nexthop_is_dead(self):
+        """Stable hellos alone do not bypass the existing route requirement."""
+        views = {
+            "show ip ospf database router json": HS_ROUTER_LSDB_ALIVE,
+            "show ip ospf neighbor json": {
+                "neighbors": {
+                    "10.130.30.50": [
+                        {"nbrState": "2-Way/DROther", "ifaceName": "backbone"}
+                    ]
+                }
+            },
+            "show ip ospf interface json": {
+                "interfaces": {"backbone": {"state": "DROther"}}
+            },
+            "show ip ospf route json": {},
+        }
+        with patch("ipt_server.tasks.nexthop_monitor._vtysh", side_effect=views.get):
+            assert _probe_gw_alive("10.130.30.50") == (False, None, None)
 
 
 class TestEdgeTwoWayDrotherHubLeg:
